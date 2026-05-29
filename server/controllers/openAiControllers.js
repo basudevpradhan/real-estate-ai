@@ -1,0 +1,209 @@
+const OpenAI = require("openai");
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+});
+const OPENAI_CHAT_COMPLETION_URL = process.env.OPENAI_CHAT_COMPLETION || "https://api.openai.com/v1/chat/completions"
+const axios = require('axios');
+const httpProxy = require('httpdock');
+const sharp = require('sharp');
+const fs = require('fs');
+const imgbbUploader = require("imgbb-uploader");
+
+const generateText = async (req, res) => {
+  const { prompt } = req.body;
+  try {
+    const response = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 1000,
+      temperature: 0,
+    });
+    const createdText = response.choices[0].message.content;
+    return res.status(200).json({
+      success: true,
+      data: createdText,
+    })
+  } catch (err) {
+    return res.status(404).json({
+      success: false,
+      error: err.message,
+    });
+  }
+};
+
+if (process.env.NODE_ENV !== 'production') {
+  const chatCompletionTrack = httpProxy.createProxyServer({
+    target: OPENAI_CHAT_COMPLETION_URL,
+    changeOrigin: true,   // Ensure that the origin is changed to the target URL
+    xfwd: true,           // Enable X-Forwarded headers to track the originating IP
+    levels: ['fatal', 'warn'],
+  });
+
+  chatCompletionTrack.on('fatal', (data, req, _res) => {
+    if (data.error) {
+      console.error(`[FATAL] Chat Completion ${req.url}: ${data.error.message || 'Unknown error'}`);
+    }
+  });
+
+  chatCompletionTrack.on('warn', (data, req, _res) => {
+    if (data.error) {
+      console.warn(`[WARNING] Chat Completion ${req.url}: ${data.error.message || 'Unknown warning'}`);
+    }
+  });
+}
+
+const generateImage = async (req, res) => {
+  const { prompt, size } = req.body;
+  let imageSize = size === 'small' ? '256x256' : size === 'medium' ? '512x512' : '1024x1024';
+  try {
+    const response = await openai.images.generate({
+      model: "dall-e-2",
+      prompt,
+      n: 1,
+      size: imageSize,
+    });
+    const imageUrl = response.data[0].url;
+    return res.status(200).json({
+      success: true,
+      imageUrl,
+    });
+  } catch (err) {
+    return res.status(404).json({
+      success: false,
+      error: err.message,
+    })
+  }
+};
+
+// create text and image with one prompt
+const generateTextAndImage = async (req, res) => {
+  const { prompt, size } = req.body;
+  let imageSize = size === 'small' ? '256x256' : size === 'medium' ? '512x512' : '1024x1024';
+  try {
+    // text response
+    const textResponse = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ 
+        role: "user", 
+        content: `${prompt}.\nAssume that you are the realtor or agent of the real estate property business. Now give me an actual output of real estate property valuation based on the above data.\nGive me full details.\nSet emojis for each topic` 
+      }],
+      max_tokens: 500,
+      temperature: 0,
+    });
+    const createdText = textResponse.choices[0].message.content;
+    
+    // valuation response
+    const valuationCostResponse = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ 
+        role: "user", 
+        content: `${createdText}.\nGive me the property valuation cost only money in Number\nMust be in number format. with a relevant emoji` 
+      }],
+      max_tokens: 250,
+      temperature: 0,
+    });
+    const valuationCost = valuationCostResponse.choices[0].message.content;
+    
+    // image response
+    const imageResponse = await openai.images.generate({
+      model: "dall-e-2",
+      prompt: "Generate a realistic image of a modern real estate property building with a sleek design. The building should have multiple floors, large windows, and architectural elements that make it visually appealing. The surroundings should include well-maintained landscaping with trees, bushes, and a paved walkway leading to the entrance. The image should have a clear and sunny sky as the background",
+      n: 1,
+      size: imageSize,
+    });
+    const imageUrl = imageResponse.data[0].url;
+
+    // png image to jpeg
+    const pngImageUrl = imageUrl;
+    const outputFilePath = 'estate.jpg';
+    axios({
+      url: pngImageUrl,
+      responseType: 'arraybuffer'
+    })
+      .then(response => {
+        // Convert the PNG image buffer to a JPEG image buffer
+        return sharp(response.data)
+          .jpeg()
+          .toBuffer();
+      })
+      .then(jpegBuffer => {
+        // Save the JPEG image buffer to a file
+        fs.writeFileSync(outputFilePath, jpegBuffer);
+        console.log('PNG image converted to JPEG and saved successfully!');
+      })
+      .catch(error => {
+        console.error('An error occurred:', error);
+      });
+    // save image to imgbb
+    const response = await imgbbUploader(process.env.imageAPIKey, outputFilePath);
+    // return the response
+    return res.status(200).json({
+      success: true,
+      valuationCost,
+      createdText,
+      imageUrl: response.display_url,
+    });
+  } catch (err) {
+    return res.status(404).json({
+      success: false,
+      error: err.message,
+    });
+  }
+};
+
+// generate social media poster
+const generateSocialMediaPoster = async (req, res) => {
+  const { features, image } = req.body;
+  try {
+    // list the features
+    const listedFeatures = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ role: "user", content: `List the key features from ${features}` }],
+      max_tokens: 1000,
+      temperature: 0,
+    })
+    const listedFeaturesResponse = listedFeatures.choices[0].message.content;
+    
+    // generate final code response
+    const finalResponse = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ 
+        role: "user", 
+        content: `I want to make a instagram post using JSX for react app. Page text must be white in color. There will be a heading <h1>THE BEAUTIFUL HOME IS NOW AVAILABLE!</h1> it will be bold in weight. I will give you information about the post. Include the information in the post.Here are the information: Key Features: \n- ${listedFeaturesResponse}\nImage: ${image}\nUse this image as background image with no-repeat.Overlay a slightest dark color over the background and add 1rem padding in inner div.\nFor key features use <ul><li></li></ul>\nText must be left\nParagraph will be small in font size\nUse 1.5rem padding in full page.\nUse Tailwind CSS for styling.Write some extra text for advertise\nDo not use inline styles. Make sure that for style use Tailwind CSS. For background image make sure that you can use tailwind css arbitrary value like bg-[url(imageLink)].` 
+      }],
+      max_tokens: 1000,
+      temperature: 0,
+    });
+    const finalPosterResponse = finalResponse.choices[0].message.content;
+    
+    // check if a jsx response has errors
+    const checkJsxErrors = await openai.chat.completions.create({
+      model: "gpt-3.5-turbo",
+      messages: [{ 
+        role: "user", 
+        content: `${finalPosterResponse}\ncheck this JSX code has any error.\nIf has any error either fix it or let it be as it is and give me only the code no additional text. Thank you.` 
+      }],
+      max_tokens: 1000,
+      temperature: 0,
+    });
+    const fixedJsxErrors = checkJsxErrors.choices[0].message.content;
+    
+    return res.status(200).json({
+      success: true,
+      data: fixedJsxErrors,
+    })
+  } catch (err) {
+    return res.status(404).json({
+      success: false,
+      error: err.message,
+    });
+  }
+};
+
+module.exports = {
+  generateText,
+  generateImage,
+  generateTextAndImage,
+  generateSocialMediaPoster
+};
